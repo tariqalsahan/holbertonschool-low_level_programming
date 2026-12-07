@@ -1,8 +1,8 @@
 # Memory maps: `stack_example`, `aliasing_example`, `heap_example`
 
-> **Method.** Derived by reading the course sources (`programs/`). They have
-> not been compiled or run for this document. Addresses are symbolic. Sizes
-> assume 64-bit Linux.
+> **Method.** Maps drawn from the course sources, then checked against a build
+> with the provided `Makefile`, a normal run and a Valgrind run (Ubuntu 22.04 course sandbox, Valgrind 3.18.1).
+> Block names are symbolic. Sizes are for 64-bit Linux.
 
 Stack objects live until their function (or recursive call) returns. Heap
 objects live from `malloc` until `free`, whatever function allocated them.
@@ -36,6 +36,10 @@ dump_frame   label="enter" depth=3
 - `dump_frame("exit", d)` creates **new** objects. They will probably have the
   same addresses as in `dump_frame("enter", d)` because the caller is at the
   same depth, but C does not guarantee it, and nothing is preserved.
+- Observed: `&marker` was `...ec14`, `...ebe4`, `...ebb4`, `...eb84` for depths
+  0 to 3, one frame every 0x30 bytes toward lower addresses. Each `exit` line
+  showed the same addresses as its `enter` line. `&marker` of call 1 falls in
+  the area `dump_frame("enter", 0)` had just released: dead stack is reused.
 - Unwinding order: call 3 prints `exit` and returns, then 2, 1, 0.
 - The label strings are literals with static lifetime: neither stack nor heap.
 - The 14 uninitialized bytes are never read, so there is no error.
@@ -81,8 +85,10 @@ program's message suggests.
 | 44 | `b[3] = 1234` | use-after-free (write) |
 | 45 | read `b[3]` | use-after-free (read) |
 
-The behavior from line 42 on is undefined. Printing 22 or 1234 would not show
-that the memory is still valid.
+The behavior from line 42 on is undefined. In the normal run, line 42 printed
+`121275051` instead of 22: the allocator had already overwritten the freed
+block. Under Valgrind it printed 22, because Memcheck holds freed blocks back
+from reuse. Neither value means the memory was valid.
 
 ## 3. `heap_example.c`
 
@@ -114,5 +120,6 @@ are left dangling; neither is used again.
 An earlier AI-written version of these maps (commit `3b7710e`) added `printf`
 calls to a program and still expected Valgrind to count only the program's own
 allocations. With glibc, the first output to `stdout` normally allocates a
-buffer. For `heap_example` the expected total is therefore **5** allocations,
-not 4. I count program blocks and library blocks separately.
+buffer. For `heap_example` Valgrind reported **5** allocations, 4 frees and
+4,138 bytes: 42 bytes in 4 program blocks plus a 4,096 byte buffer. Program
+blocks and library blocks have to be counted separately.

@@ -1,11 +1,11 @@
 # Crash report: `crash_example.c`
 
-> **Status.** Derived from the source. The program has not been run for this
-> document, so the crash still has to be confirmed.
+> **Confirmed.** Run in the Ubuntu 22.04 course sandbox, Valgrind 3.18.1: the normal run ended with
+> `Segmentation fault`, exit status 139 (128 + signal 11).
 
 ## Description
 
-The program is expected to receive `SIGSEGV` at line 32, `nums[0] = 42;`.
+The program receives `SIGSEGV` at line 32, `nums[0] = 42;`.
 
 ## Root cause and causal chain
 
@@ -28,14 +28,18 @@ normally exposes it; the C standard does not promise a crash.
 
 ## Stack and heap
 
-`nums` is a valid stack variable holding `NULL`. The program allocated no heap
-block. This is not a use-after-free, an overflow or a leak.
+`nums` is a valid stack variable holding `NULL`. The program's own code allocated
+no heap block. This is not a use-after-free, an overflow or a leak.
 
-## Expected Valgrind report
+## Valgrind evidence
 
-`Invalid write of size 4` at line 32, `Address 0x0 is not stack'd, malloc'd or
-(recently) free'd`, then termination by signal 11. A `stdout` buffer may be
-listed as still reachable because the program never exits normally.
+`Invalid write of size 4` at `crash_example.c:32`, `Address 0x0 is not
+stack'd, malloc'd or (recently) free'd`, then termination by signal 11. This
+matches step 5: a 4 byte `int` write to address 0.
+
+The 4,096 bytes listed as still reachable are the `stdout` buffer, allocated
+by the first output at line 27. It is not a program leak; the process died
+before the C library could release it.
 
 ## Critique of AI-proposed causes and fixes
 

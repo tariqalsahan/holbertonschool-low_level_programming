@@ -38,6 +38,17 @@ int main(void)
 `src` points into read-only data. It is neither stack nor heap, so
 `free(src)` would be undefined behavior.
 
+### Heap ownership and aliases
+
+| Block | Allocated by | Owner after return | Freed by | Pointers to it |
+|---|---|---|---|---|
+| H1 | `_strdup` | `main` | `free(copy)` | `dup`, then `copy` |
+| H2 | `alloc_grid` | `main` | `free_grid` | `grid` in `alloc_grid`, `g`, `grid` in `free_grid` |
+| H3, H4 | `alloc_grid` | `main`, through H2 | `free_grid` | `H2[0]`, `H2[1]` |
+
+A stack object is invalid as soon as its function returns. A heap object is
+invalid as soon as it is freed, even if pointers still hold its address.
+
 ## 2. `_strdup(src)` step by step
 
 **L2, inside `_strdup`**
@@ -95,7 +106,7 @@ grid = H2 --> H2: [ H3 , H4 ]
 ```
 
 Three separate allocations: one for the row-pointer array (H2) and one per
-row (H3, H4). Rows are **not** contiguous with each other.
+row (H3, H4). Nothing guarantees that the rows are contiguous with each other.
 
 **Return to `main`**: `g = H2`. The `alloc_grid` frame (`width`, `height`,
 `grid`, `i`, `j`) is dead. Heap blocks H2, H3, H4 are alive.

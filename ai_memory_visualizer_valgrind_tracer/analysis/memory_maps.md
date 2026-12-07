@@ -7,12 +7,14 @@
 > `3-alloc_grid.c`, `4-free_grid.c`), **not by running it**. Addresses are
 > symbolic (`H1`, `H2`...), never real values. Before submitting, compile
 > with the real Makefile, run it, run `valgrind --leak-check=full`, and check
-> each map against the output. Section 5 must be replaced with the actual AI
-> transcript you reviewed.
+> each map against the output.
 
 ## Driver used for the maps
 
 ```c
+#include <stdlib.h>
+#include "main.h"
+
 int main(void)
 {
     char *src = "Hello";          /* L1 */
@@ -137,38 +139,35 @@ the fix is `g = NULL;` right after `free_grid`.
 **L6**: `free(copy)` releases H1. `copy` is dangling too.
 At `return 0` every heap block (H1, H2, H3, H4) is freed: zero leaks expected.
 
-## 5. Documented AI error: failure-path cleanup
+## 5. Documented AI error: wrong allocation count
 
-> **Replace this with the actual output of your AI tool.** The text below is
-> the *kind* of mistake to look for and the correction, written from my own
-> reading of the code. Do not present it as AI output unless your tool really
-> said it.
+**What the AI wrote** (earlier version of this file, commit `3b7710e`,
+co-authored by Claude): its checklist said to print `src`, `copy`, `g`,
+`g[0]` and `g[1]` with `printf`, and then said Valgrind should report
+**4 allocs / 4 frees**.
 
-**Plausible incorrect map:** "On failure at row `i`, the `while` loop frees
-`grid[i]`, then `grid[i-1]`, ... down to `grid[0]`, then frees `grid`."
+**Why it is misleading:** the 4 allocations are only the ones made by this
+code (H1 to H4: 6 + 16 + 12 + 12 = 46 bytes on a 64-bit target). `printf`
+is not free of heap use: with glibc, the first output to `stdout` normally
+allocates a stdio buffer with `malloc`. Once the print statements are added,
+Valgrind counts that block too, so the expected total is normally
+**5 allocs / 5 frees** and more than 46 bytes. A reader following the old
+checklist would think their program had an extra allocation.
 
-**Why it is wrong:** `while (i-- > 0)` compares the *old* `i`, then decrements
-before the body. For `i == 2` the first freed row is `grid[1]`, not `grid[2]`.
-That is the right behavior: `grid[2]` is the failed `malloc` (NULL) and was
-never a live block. An explanation that includes `grid[i]` would imply
-`free(NULL)`, which is harmless but means the map has the wrong number of
-live heap blocks (it would show 3 row blocks instead of 2).
+**Correction:** state the count for each build separately: 4 / 4 for the
+driver as written, and normally 5 / 5 with the prints added. The extra block
+belongs to the C library, and the driver must not `free` it.
 
-**Correction:** at the failure point the live blocks are exactly H2 (the
-pointer array) plus rows `0..i-1`. The cleanup frees exactly those, so the
-heap is empty when `NULL` is returned.
-
-**Second thing to check in any AI answer:** claims that after `_strdup`
-returns, `dup` "still points to the string". The variable `dup` no longer
-exists. Only its value survives, copied into `copy`.
+**How this was found:** by reasoning about library behavior, not yet by a
+Valgrind run.
 
 ## 6. Checklist to validate against real runs
 
 - [ ] Compile with the provided Makefile; run normally.
-- [ ] Print `(void *)src`, `(void *)copy`, `(void *)g`, `(void *)g[0]`,
-      `(void *)g[1]` and confirm `src` is in a different region than `copy`
-      and that `g[0]` and `g[1]` are separate, non-adjacent-by-design blocks.
-- [ ] Run Valgrind: expect `All heap blocks were freed -- no leaks are possible`
-      and 4 allocs / 4 frees for this driver.
-- [ ] Remove `g = NULL` handling and add a read of `g[0][0]` after
-      `free_grid` to see Valgrind report `Invalid read` for the dangling pointer.
+- [ ] Run Valgrind on the driver as written: expect 4 allocs, 4 frees,
+      46 bytes allocated, and no leaks.
+- [ ] Add `printf("%p\n", (void *)x);` for `src`, `copy`, `g`, `g[0]` and
+      `g[1]` (needs `<stdio.h>`). Confirm `src` is in a different region from
+      `copy`. Expect one extra allocation in Valgrind (the stdout buffer).
+- [ ] Add a read of `g[0][0]` after `free_grid` and confirm Valgrind reports
+      `Invalid read`. Remove it afterward.

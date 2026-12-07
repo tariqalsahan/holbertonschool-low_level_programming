@@ -1,81 +1,69 @@
-# Valgrind analysis: `_strdup`, `alloc_grid`, `free_grid`
+# Valgrind analysis
 
-> **Status: predicted, not captured.** The `programs/` directory was not
-> available and Valgrind was not installed on the machine used. Nothing below
-> is real Valgrind output. Each entry is what Valgrind Memcheck is expected to
-> report, derived from the code in `malloc_free/`, and still has to be
-> verified by a run.
+> **Status: expected results, not captured output.** Derived from the course
+> sources. Valgrind has not been run for this document. Byte counts assume
+> 64-bit Linux; block names are those of `memory_maps.md`.
 
-Intended command (build with `-g`):
+Command, from `programs/` after `make`:
 
 ```
-valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./driver
+valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes ./NAME
 ```
 
-Object names (H1 to H4) are those of `memory_maps.md`: H1 is the string copy
-(6 bytes), H2 the row-pointer array (16 bytes), H3 and H4 the rows (12 bytes
-each), on a 64-bit target.
+| Program | Expected errors | Expected leak |
+|---|---|---|
+| `stack_example` | none | none |
+| `aliasing_example` | 3 invalid accesses | none |
+| `heap_example` | none | 6 bytes in 1 block, definitely lost |
+| `crash_example` | 1 invalid write, then SIGSEGV | see `crash_report.md` |
 
-## Baseline driver
+## `aliasing_example`
 
-The driver in `memory_maps.md` frees every block it allocates and only
-accesses live, initialized memory. Expected: no errors, 4 allocs, 4 frees.
+H is 20 bytes, allocated at line 12 (called from line 30), freed at line 38.
 
-Each case below is a deliberate one-line change to that driver or code.
+| Report | Line | Position in H | Misuse |
+|---|---|---|---|
+| Invalid read of size 4 | 42 | 8 bytes inside a freed block | use-after-free: reads `b[2]` |
+| Invalid write of size 4 | 44 | 12 bytes inside a freed block | use-after-free: writes `b[3]` |
+| Invalid read of size 4 | 45 | 12 bytes inside a freed block | use-after-free: reads `b[3]` |
 
-## 1. Remove `free(copy)`
+All three have one cause: `b` is an alias of `a`, and `free(a)` ended the
+lifetime of the single object both point to. The indices are in bounds, so
+this is a **lifetime** violation, not a buffer overflow. The write is the most
+dangerous: the allocator may already have reused that memory.
 
-- **Expected report:** `definitely lost`, 6 bytes in 1 block.
-- **Object:** H1.
-- **Misuse:** leak due to lost ownership. `_strdup` hands ownership of H1 to
-  the caller. `main` returns without releasing it, and its only pointer,
-  `copy`, dies with the frame.
+There is no leak: H was freed once. Line 40 uses the dangling pointer's value
+without dereferencing it, so Memcheck is not expected to report it.
 
-## 2. Remove `free_grid(g, 2)` and set `g = NULL`
+## `heap_example`
 
-- **Expected report:** `definitely lost`, 16 bytes in 1 block, and
-  `indirectly lost`, 24 bytes in 2 blocks.
-- **Objects:** H2 (definitely), H3 and H4 (indirectly).
-- **Misuse:** `g` was the only pointer to H2, and H2 holds the only pointers
-  to the rows. Losing H2 makes the rows unreachable too.
+- **Report:** `6 bytes in 1 blocks are definitely lost`, allocated by `malloc`
+  at line 21, in `person_new`, called from line 51.
+- **Object:** An, the copy of `"Alice"`.
+- **Misuse:** leak due to lost ownership. `person_free_partial` (line 41)
+  frees the struct without first freeing `p->name`.
+- **Why Bob does not leak:** lines 66 and 67 free the name, then the struct.
+- **Expected heap summary:** 5 allocations (4 by the program, 1 `stdout`
+  buffer) and 4 frees.
+- **Also in the code, not triggered:** the error path (lines 56 to 59) uses
+  the same partial free, so it would leak a name too.
+- **Fix (not applied):** `free(p->name);` before `free(p);`.
 
-Without `g = NULL`, a stale copy of the address may survive on the dead stack
-or in a register, so the classification should be checked in the real run.
+## `stack_example`
 
-## 3. Read `g[0][0]` after `free_grid(g, 2)`
+All accesses are to live, initialized stack objects, and the program makes no
+heap allocation of its own. No errors are expected. A clean result says
+nothing about stack lifetimes in general: Memcheck does not check stack array
+bounds.
 
-- **Expected report:** `Invalid read of size 8`, then `Invalid read of size 4`.
-- **Objects:** H2, then H3.
-- **Misuse:** use-after-free, twice. `g[0]` first reads a pointer out of the
-  freed array H2. `[0]` then reads an `int` from the freed row H3. The
-  lifetime of both ended inside `free_grid`.
+## AI explanations that are partly or fully wrong
 
-## 4. Write `g[0][3] = 1` before `free_grid`
+| Claim | Verdict |
+|---|---|
+| (AI-written, commit `3b7710e`) A program with `printf` shows only its own allocations | Wrong: the `stdout` buffer is normally counted too |
+| Candidate: `heap_example` leaks the whole `alice` object | Wrong: A is freed at line 41; only An is lost |
+| Candidate: `b = a` creates a second array that also needs `free` | Wrong: one block; a second `free` would be a double free |
+| Candidate: `b[2]` is safe if it still prints 22 | Wrong: the value says nothing about lifetime |
 
-- **Expected report:** `Invalid write of size 4`, 0 bytes after a block of
-  size 12.
-- **Object:** H3.
-- **Misuse:** heap buffer overflow. Valid indices are 0 to 2. H3 is alive, so
-  this is a bounds violation, not a lifetime violation.
-
-## 5. Copy with `i < len` in `_strdup`, then call `strlen(copy)`
-
-- **Expected report:** `Conditional jump or move depends on uninitialised
-  value(s)`. If no zero byte is met inside H1, an invalid read past it may
-  follow.
-- **Object:** H1, byte 5.
-- **Misuse:** use of uninitialized memory. `malloc` does not clear the block
-  and the terminator is never written, so `strlen` branches on a garbage byte.
-
-## 6. AI explanation that was partly incorrect
-
-**AI claim** (first version of `memory_maps.md`, commit `3b7710e`): print the
-pointers with `printf`, and Valgrind should report 4 allocs / 4 frees.
-
-**Why it is incorrect:** 4 is the number of allocations made by this code.
-With glibc, the first write to `stdout` normally allocates a stdio buffer, so
-a build with `printf` is expected to show 5 allocs / 5 frees. The extra block
-belongs to the C library and is not a defect in the program.
-
-**Verification still needed:** compare the heap summary with and without the
-`printf` calls.
+The candidates were proposed by an AI tool (Claude) and checked against the
+source lines, not against a run.
